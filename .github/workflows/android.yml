@@ -38,7 +38,7 @@ jobs:
           set -euo pipefail
           sdkmanager="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
           if [ ! -x "$sdkmanager" ]; then sdkmanager="$(command -v sdkmanager)"; fi
-          "$sdkmanager" 'platforms;android-37'
+          "$sdkmanager" 'platforms;android-35'
       - name: Unit tests, lint and arm64 APK
         working-directory: upstream
         run: |
