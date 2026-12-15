@@ -1,0 +1,75 @@
+name: Build Voice Studio (experimental)
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Test bootstrap and fetch pinned upstream
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/test_app.py
+          git init upstream
+          git -C upstream remote add origin https://github.com/sayedshaun/audiops.git
+          git -C upstream fetch --depth=1 origin ce1cb7e708b791021be64e9a8f24f6f1edc3a784
+          git -C upstream checkout --detach FETCH_HEAD
+          test "$(git -C upstream rev-parse HEAD)" = ce1cb7e708b791021be64e9a8f24f6f1edc3a784
+          git -C upstream submodule update --init --recursive
+          python3 tools/app_patch.py upstream
+          python3 tools/app_patch.py upstream --verify
+          git -C upstream diff --check
+      - name: Install Android SDK platform
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$sdkmanager" ]; then sdkmanager="$(command -v sdkmanager)"; fi
+          "$sdkmanager" 'platforms;android-37'
+      - name: Unit tests, lint and arm64 APK
+        working-directory: upstream
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon :shared:testAndroidHostTest :app:lintDebug :app:assembleDebug -PaudiopsAbi=arm64-v8a
+      - name: Package APK and corresponding source
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          mapfile -t apks < <(find upstream/app/build/outputs/apk/debug -type f -name '*.apk')
+          test "${#apks[@]}" = 1
+          cp "${apks[0]}" dist/VoiceStudio-debug.apk
+          signer="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)"
+          test -n "$signer"
+          "$signer" verify dist/VoiceStudio-debug.apk
+          git -C upstream diff > dist/changes.patch
+          printf '%s\n' ce1cb7e708b791021be64e9a8f24f6f1edc3a784 > dist/UPSTREAM-COMMIT.txt
+          # Archive tracked files, including modifications, without caches or private credentials.
+          (cd upstream && git ls-files -z --recurse-submodules | tar --null -T - -czf ../dist/VoiceStudio-source.tar.gz)
+          (cd dist && sha256sum VoiceStudio-debug.apk VoiceStudio-source.tar.gz > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoiceStudio-debug-and-source
+          path: dist/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reports
+          path: |
+            upstream/shared/build/reports/tests/
+            upstream/app/build/reports/
+          if-no-files-found: ignore
